@@ -1,0 +1,912 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  BookOpen, PenTool, Lightbulb, ChevronRight, ArrowLeft, Save, 
+  RefreshCcw, Sparkles, FileText, GraduationCap, MessageCircle, 
+  AlertCircle, Layers, Zap, ArrowRight
+} from 'lucide-react';
+
+const DSEImageryApp = () => {
+  // --- Gemini API Configuration ---
+  const apiKey = ""; // API Key 由執行環境自動提供
+  
+  // 通用 API 調用函數
+  const callGeminiAPI = async (prompt) => {
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+                responseMimeType: "application/json"
+            }
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error(`API Error: ${response.status}`);
+      }
+
+      const data = await response.json();
+      let text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      
+      if (!text) return null;
+
+      // 清理可能存在的 Markdown 代碼塊標記
+      text = text.replace(/^```json\s*/, '').replace(/^```\s*/, '').replace(/\s*```$/, '');
+
+      return JSON.parse(text);
+    } catch (error) {
+      console.error("Gemini API Call Failed:", error);
+      return null; // 返回 null 以觸發 Fallback 邏輯
+    }
+  };
+
+  // 應用程式狀態
+  const [currentMode, setCurrentMode] = useState('home'); 
+  const [step, setStep] = useState(1); 
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadingText, setLoadingText] = useState('');
+  
+  // 寫作數據狀態
+  const [inputs, setInputs] = useState({
+    imagery: '',
+    emotion: '',
+    event1: '',
+    event2: '',
+    event3: ''
+  });
+
+  // 頭腦風暴專用狀態
+  const [brainstormOptions, setBrainstormOptions] = useState([]);
+  const [selectedBrainstormOption, setSelectedBrainstormOption] = useState(null);
+  const [brainstormEvents, setBrainstormEvents] = useState([]);
+
+  // 生成內容狀態
+  const [generatedContent, setGeneratedContent] = useState({
+    theme: '',
+    outline: '',
+    essay: '',
+    analysis: {}
+  });
+  
+  const [regenKey, setRegenKey] = useState(0); 
+  const [generationCount, setGenerationCount] = useState(0);
+  const [brainstormGenCount, setBrainstormGenCount] = useState(0);
+
+  // 處理輸入變更
+  const handleInputChange = (e) => {
+    const { name, value } = e.target;
+    setInputs(prev => ({
+      ...prev,
+      [name]: value
+    }));
+  };
+
+  // 重置功能
+  const resetApp = () => {
+    setCurrentMode('home');
+    setStep(1);
+    setInputs({ imagery: '', emotion: '', event1: '', event2: '', event3: '' });
+    setGeneratedContent({ theme: '', outline: '', essay: '', analysis: {} });
+    setGenerationCount(0);
+    setBrainstormGenCount(0);
+    setBrainstormOptions([]);
+    setSelectedBrainstormOption(null);
+    setBrainstormEvents([]);
+  };
+
+  // --- 清新風格高亮 (修復版) ---
+  const highlightImagery = (text, keyword) => {
+    // 安全處理：將任何輸入轉換為字串，處理 undefined/null/object
+    const safeText = String(text || '');
+    
+    if (!safeText) return null;
+    if (!keyword || !keyword.trim()) return <span>{safeText}</span>;
+
+    try {
+      // 轉義正則表達式中的特殊字符，防止崩潰 (例如用戶輸入了 ? 或 ())
+      const escapedKeyword = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const parts = safeText.split(new RegExp(`(${escapedKeyword})`, 'gi'));
+      
+      return (
+        <span>
+          {parts.map((part, i) => 
+            part.toLowerCase() === keyword.toLowerCase() ? (
+              <span key={i} className="text-red-600 font-bold border-b-2 border-red-200 bg-red-50 px-1 rounded-sm transition-all hover:bg-red-100">
+                {part}
+              </span>
+            ) : (
+              <span key={i}>{part}</span>
+            )
+          )}
+        </span>
+      );
+    } catch (e) {
+      console.error("Highlighting error:", e);
+      return <span>{safeText}</span>; // 發生錯誤時返回純文本
+    }
+  };
+
+  // --- AI 功能整合 ---
+
+  const generateBrainstormOptions = async (isRegen = false) => {
+    setIsLoading(true);
+    setLoadingText('✨ Gemini 正在分析意象深層含義...');
+    if (isRegen) setBrainstormGenCount(prev => prev + 1);
+
+    const prompt = `
+      你是一位香港DSE中文寫作專家。請針對意象「${inputs.imagery}」，提供 4 個適合用於「記敘抒情文」的深層情感主題（立意）。
+      
+      要求：
+      1. 情感需有深度，符合 DSE 評分標準（如：親情、成長、哲理、遺憾）。
+      2. 解釋該意象如何與該情感連結。
+      
+      請回傳 JSON 格式 (純數組)：
+      [
+        {"id": "1", "emotion": "情感名稱", "desc": "簡短說明意象與情感的關係"},
+        {"id": "2", "emotion": "...", "desc": "..."}
+      ]
+    `;
+
+    const result = await callGeminiAPI(prompt);
+
+    if (result && Array.isArray(result)) {
+        setBrainstormOptions(result);
+    } else {
+        fallbackBrainstormOptions(isRegen);
+    }
+    
+    setStep(2); 
+    setIsLoading(false);
+  };
+
+  // Fallback Mock Data Function
+  const fallbackBrainstormOptions = (isRegen) => {
+      console.log("Using Fallback Mock Data for Options");
+      const imagery = inputs.imagery;
+      let options = [
+          { id: '1', emotion: '親情的溫暖', desc: `透過${imagery}的傳承或使用，展現兩代人之間的深情。` },
+          { id: '2', emotion: '成長的代價', desc: `以${imagery}的新舊變化，見證主角從幼稚到成熟的過程。` },
+          { id: '3', emotion: '物是人非的懷念', desc: `藉由不變的${imagery}，對比人事已非的蒼涼感。` },
+          { id: '4', emotion: '生活哲理的感悟', desc: `從${imagery}的特性中領悟出關於人生、挫折或成功的道理。` }
+      ];
+      setBrainstormOptions(options);
+  };
+
+  const generateBrainstormEvents = async (option, isRegen = false) => {
+    setIsLoading(true);
+    setLoadingText('✨ Gemini 正在構思三幕劇大綱...');
+    
+    if (!isRegen) {
+       setSelectedBrainstormOption(option);
+       setInputs(prev => ({ ...prev, emotion: option.emotion }));
+    } else {
+       setBrainstormGenCount(prev => prev + 1);
+    }
+
+    // Use current emotion (either from option passed or state if regen)
+    const targetEmotion = option ? option.emotion : inputs.emotion;
+
+    const prompt = `
+      你是一位香港DSE中文寫作專家。請根據意象「${inputs.imagery}」和情感「${targetEmotion}」，構思一個三幕劇式的寫作素材大綱。
+      
+      要求：
+      1. 包含三個階段：開端（過去/美好）、發展（變遷/疏離）、結局（現在/昇華）。
+      2. 每個階段約 100-150 字。
+      3. 必須凸顯意象在不同階段的狀態變化（例如：新->舊->修復，或 溫熱->冰涼->滾燙）。
+      
+      請回傳 JSON 格式 (純數組)：
+      [
+        {"title": "第一幕標題", "content": "詳細內容..."},
+        {"title": "第二幕標題", "content": "詳細內容..."},
+        {"title": "第三幕標題", "content": "詳細內容..."}
+      ]
+    `;
+
+    const result = await callGeminiAPI(prompt);
+
+    if (result && Array.isArray(result)) {
+        setBrainstormEvents(result);
+    } else {
+        fallbackBrainstormEvents(targetEmotion, isRegen);
+    }
+
+    setStep(3);
+    setIsLoading(false);
+  };
+
+  const fallbackBrainstormEvents = (emotion, isRegen) => {
+      console.log("Using Fallback Mock Data for Events");
+      const imagery = inputs.imagery;
+      const events = [
+          { title: "第一幕：緣起", content: `那時，${imagery}嶄新地出現在我的生活中，象徵著${emotion}的開始。` },
+          { title: "第二幕：變化", content: `隨著時間流逝，${imagery}發生了改變，正如我們的情感遭遇了挑戰。` },
+          { title: "第三幕：領悟", content: `最終，看著${imagery}，我終於明白了${emotion}的真諦。` }
+      ];
+      setBrainstormEvents(events);
+  }
+
+  // --- 範文與大綱生成 (通用) ---
+  const generateContent = async (type) => {
+    setIsLoading(true);
+    if (isBrainstormMode() && type === 'essay') setBrainstormGenCount(prev => prev + 1);
+    if (!isBrainstormMode()) setGenerationCount(prev => prev + 1); // For regen key
+
+    const isEssay = type === 'essay';
+    setLoadingText(isEssay ? '✨ Gemini 正在撰寫 5** 級範文...' : '✨ Gemini 正在生成結構大綱...');
+
+    // Construct prompt based on mode
+    let prompt = "";
+    const { imagery, emotion, event1, event2, event3 } = inputs;
+
+    if (isEssay) {
+        // Prompt for Essay
+        let eventsContext = "";
+        if (currentMode === 'mode1') {
+            eventsContext = `事件一：${event1}\n事件二：${event2}\n事件三：${event3}`;
+        } else if (currentMode === 'brainstorm') {
+            const safeEvents = Array.isArray(brainstormEvents) ? brainstormEvents : [];
+            eventsContext = safeEvents.map((e, i) => `事件${i+1}：${e.content}`).join("\n");
+        } else {
+            // Mode 2: Let AI invent events based on emotion
+            eventsContext = "請自行構思三個具連貫性的生活片段來支撐情感。";
+        }
+
+        prompt = `
+          你是一位香港DSE中文科閱卷員及資深教師。請撰寫一篇約 1200-1400 字的記敘抒情文。
+          
+          題目要素：
+          - 核心意象：${imagery}
+          - 核心情感：${emotion}
+          - 參考情節：
+          ${eventsContext}
+          
+          寫作要求：
+          1. **意象貫穿全文**：意象必須在開頭、中間、結尾反覆出現，並隨情感變化而改變狀態。
+          2. **情景交融**：多用感官描寫（視覺、觸覺、聽覺）。
+          3. **結構嚴謹**：起承轉合分明，結尾要有深刻的哲理昇華。
+          4. **語言風格**：文筆優美，符合 DSE 5** 級別水平。
+          
+          輸出要求 (JSON 格式)：
+          {
+            "essay": "文章完整內容...",
+            "theme": "一句話概括本文的切入視角 (例如：時間流逝視角)",
+            "analysis": {
+              "1": {"title": "第一部分點評", "desc": "分析開頭如何運用意象建立情感連結"},
+              "2": {"title": "第二部分點評", "desc": "分析中段如何透過意象變化暗示衝突或轉折"},
+              "3": {"title": "第三部分點評", "desc": "分析結尾如何昇華意象意義"}
+            }
+          }
+        `;
+    } else {
+        // Prompt for Outline (Mode 1 & 2 only)
+        prompt = `
+          你是一位香港DSE中文教師。請為意象「${imagery}」和情感「${emotion}」的作文生成一份詳細的寫作大綱。
+          
+          ${currentMode === 'mode1' ? `參考用戶提供的事件：\n1. ${event1}\n2. ${event2}\n3. ${event3}` : '請自行構思三個連貫的事件階段。'}
+          
+          要求：
+          1. 分為【開端】、【發展】、【結局】三個部分。
+          2. 每個部分詳細說明「意象的狀態」與「情感的對應」。
+          3. 總字數約 400 字。
+          
+          請回傳 JSON 格式：
+          {
+            "outline": "大綱內容...",
+            "theme": "大綱的切入角度"
+          }
+        `;
+    }
+
+    const result = await callGeminiAPI(prompt);
+
+    if (result) {
+        // 數據清洗：確保 outline 和 essay 是字串，如果 API 返回了數組則合併
+        const safeOutline = Array.isArray(result.outline) ? result.outline.join('\n\n') : (result.outline || "");
+        const safeEssay = Array.isArray(result.essay) ? result.essay.join('\n\n') : (result.essay || "");
+
+        setGeneratedContent(prev => ({
+            ...prev,
+            theme: result.theme || "AI 智能分析視角",
+            outline: safeOutline || prev.outline || "",
+            essay: safeEssay || prev.essay || "",
+            analysis: result.analysis || prev.analysis || {}
+        }));
+    } else {
+        // Fallback
+        fallbackGenerateContent(type);
+    }
+
+    // Navigation Logic
+    if (currentMode === 'brainstorm') {
+        setStep(4);
+    } else {
+        if (type === 'outline') setStep(2);
+        if (type === 'essay') setStep(3);
+    }
+    
+    setRegenKey(prev => prev + 1); 
+    setIsLoading(false);
+  };
+
+  const fallbackGenerateContent = (type) => {
+      console.log("Using Fallback Mock Data for Content");
+      const { imagery, emotion } = inputs;
+      if (type === 'outline') {
+          setGeneratedContent(prev => ({
+              ...prev,
+              theme: "標準敘事視角 (Fallback)",
+              outline: `(由於網絡原因，顯示範例大綱)\n\n關於${imagery}的記憶，與${emotion}緊密相連...`
+          }));
+      } else {
+          setGeneratedContent(prev => ({
+              ...prev,
+              theme: "標準敘事視角 (Fallback)",
+              essay: `(由於網絡原因，顯示範例範文)\n\n《${imagery}裡的${emotion}》\n\n歲月流轉，唯有${imagery}依舊...`,
+              analysis: {
+                  1: {title: "建立連結", desc: "範例分析：開篇點題"},
+                  2: {title: "層層遞進", desc: "範例分析：中段鋪陳"},
+                  3: {title: "昇華主題", desc: "範例分析：結尾總結"}
+              }
+          }));
+      }
+  }
+
+  const isBrainstormMode = () => currentMode === 'brainstorm';
+
+  // --- UI 組件 ---
+
+  const renderHome = () => (
+    <div className="flex flex-col items-center justify-center space-y-8 animate-fade-in py-10">
+      <div className="text-center max-w-2xl">
+        <h2 className="text-3xl font-bold text-gray-800 mb-4">DSE 中文卷二寫作助手</h2>
+        <p className="text-gray-600 text-lg">
+          解決「意象單薄」與「結構鬆散」兩大痛點，助你掌握奪星關鍵。
+        </p>
+        <div className="mt-2 inline-flex items-center px-3 py-1 rounded-full bg-blue-50 text-blue-600 text-xs font-medium border border-blue-100">
+          <Sparkles size={14} className="mr-1" />
+          Powered by Gemini AI
+        </div>
+      </div>
+
+      <div className="grid md:grid-cols-3 gap-6 w-full max-w-6xl px-4">
+        {/* 模式一 */}
+        <button 
+          onClick={() => setCurrentMode('mode1')}
+          className="group relative bg-white p-8 rounded-2xl shadow-sm hover:shadow-xl transition-all duration-300 border-2 border-transparent hover:border-blue-500 text-left"
+        >
+          <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
+            <BookOpen size={100} className="text-blue-600" />
+          </div>
+          <div className="flex items-center mb-4">
+            <div className="p-3 bg-blue-100 rounded-lg text-blue-600 mr-4">
+              <PenTool size={24} />
+            </div>
+            <h3 className="text-xl font-bold text-gray-800">進階模式：素材整合</h3>
+          </div>
+          <p className="text-gray-600 mb-4">
+            適合已有構思但不懂串聯的同學。輸入具體事件，AI 助你以意象貫穿全文。
+          </p>
+        </button>
+
+        {/* 模式二 */}
+        <button 
+          onClick={() => setCurrentMode('mode2')}
+          className="group relative bg-white p-8 rounded-2xl shadow-sm hover:shadow-xl transition-all duration-300 border-2 border-transparent hover:border-green-500 text-left"
+        >
+          <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
+            <Lightbulb size={100} className="text-green-600" />
+          </div>
+          <div className="flex items-center mb-4">
+            <div className="p-3 bg-green-100 rounded-lg text-green-600 mr-4">
+              <Sparkles size={24} />
+            </div>
+            <h3 className="text-xl font-bold text-gray-800">靈感模式：大綱生成</h3>
+          </div>
+          <p className="text-gray-600 mb-4">
+            適合缺乏靈感的同學。只需一個意象和情感，AI 自動生成情節大綱與範文。
+          </p>
+        </button>
+
+        {/* 模式三 (頭腦風暴) */}
+        <button 
+          onClick={() => setCurrentMode('brainstorm')}
+          className="group relative bg-white p-8 rounded-2xl shadow-sm hover:shadow-xl transition-all duration-300 border-2 border-transparent hover:border-purple-500 text-left"
+        >
+          <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
+            <Zap size={100} className="text-purple-600" />
+          </div>
+          <div className="flex items-center mb-4">
+            <div className="p-3 bg-purple-100 rounded-lg text-purple-600 mr-4">
+              <Layers size={24} />
+            </div>
+            <h3 className="text-xl font-bold text-gray-800">頭腦風暴：意象發散</h3>
+          </div>
+          <p className="text-gray-600 mb-4">
+            ✨ Gemini AI 深度分析物體屬性，協助你從零開始構思情感主題與故事。
+          </p>
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderBrainstormInput = () => (
+    <div className="max-w-xl mx-auto bg-white p-8 rounded-2xl shadow-lg animate-slide-up">
+      <div className="text-center mb-8">
+        <div className="inline-block p-4 bg-purple-100 rounded-full text-purple-600 mb-4">
+          <Zap size={32} />
+        </div>
+        <h3 className="text-2xl font-bold text-gray-800">步驟一：輸入意象</h3>
+        <p className="text-gray-500 mt-2">給 Gemini 一個物品，它給你一個世界。</p>
+      </div>
+      
+      <div className="space-y-4">
+        <div>
+          <label className="block text-gray-700 font-semibold mb-2">你想寫什麼物件？</label>
+          <input
+            type="text"
+            name="imagery"
+            value={inputs.imagery}
+            onChange={handleInputChange}
+            placeholder="例如：水、樹、一盞燈..."
+            className="w-full p-4 text-lg border border-gray-300 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none transition text-center"
+          />
+        </div>
+        <button
+          onClick={() => generateBrainstormOptions(false)}
+          disabled={!inputs.imagery}
+          className="w-full bg-purple-600 hover:bg-purple-700 text-white p-4 rounded-xl font-bold text-lg shadow-md transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center"
+        >
+          <Sparkles size={20} className="mr-2" />
+          Gemini 分析情感主題
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderBrainstormOptions = () => (
+    <div className="max-w-4xl mx-auto animate-slide-up space-y-6">
+      <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex justify-between items-center">
+        <button 
+          onClick={() => setStep(1)}
+          className="text-gray-600 hover:text-gray-900 flex items-center text-sm font-medium transition"
+        >
+          <ArrowLeft size={18} className="mr-1" /> 返回輸入
+        </button>
+        <h3 className="text-lg font-bold text-gray-800">步驟二：選擇情感主題</h3>
+        <button 
+          onClick={() => generateBrainstormOptions(true)}
+          className="text-purple-600 hover:text-purple-800 flex items-center text-sm font-medium transition bg-purple-50 hover:bg-purple-100 px-3 py-1.5 rounded-lg"
+        >
+          <RefreshCcw size={16} className="mr-1" /> 讓 Gemini 重新發想
+        </button>
+      </div>
+
+      <div className="text-center mb-4">
+        <p className="text-gray-500 text-sm bg-purple-50 inline-block px-3 py-1 rounded-full border border-purple-100">
+           <Sparkles size={12} className="inline mr-1 text-purple-600" />
+           Gemini 已偵測到物件：<span className="font-bold text-purple-700">[{inputs.imagery}]</span>
+        </p>
+        <p className="text-gray-500 mt-2">以下是 AI 為您分析的潛在寫作方向：</p>
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-4">
+        {/* 安全檢查：確保 brainstormOptions 是數組 */}
+        {Array.isArray(brainstormOptions) && brainstormOptions.map((opt) => (
+          <button
+            key={opt.id}
+            onClick={() => generateBrainstormEvents(opt, false)}
+            className="bg-white p-6 rounded-xl shadow-sm hover:shadow-md border-2 border-transparent hover:border-purple-500 transition-all text-left group"
+          >
+            <div className="flex justify-between items-start mb-2">
+              <h4 className="text-lg font-bold text-gray-800 group-hover:text-purple-700">{opt.emotion}</h4>
+              <ArrowRightCircleIcon className="text-gray-300 group-hover:text-purple-500 opacity-0 group-hover:opacity-100 transition-opacity" />
+            </div>
+            <p className="text-sm text-gray-500">{opt.desc}</p>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  const ArrowRightCircleIcon = ({ className }) => (
+    <svg xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg>
+  );
+
+  const renderBrainstormEventsPreview = () => (
+    <div className="max-w-4xl mx-auto animate-slide-up space-y-6">
+      <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex justify-between items-center">
+        <button 
+          onClick={() => setStep(2)}
+          className="text-gray-600 hover:text-gray-900 flex items-center text-sm font-medium transition"
+        >
+          <ArrowLeft size={18} className="mr-1" /> 返回選擇
+        </button>
+        <div className="text-center">
+          <h3 className="text-lg font-bold text-gray-800">步驟三：三幕劇預覽</h3>
+        </div>
+        <button 
+          onClick={() => generateBrainstormEvents(selectedBrainstormOption, true)}
+          className="text-purple-600 hover:text-purple-800 flex items-center text-sm font-medium transition bg-purple-50 hover:bg-purple-100 px-3 py-1.5 rounded-lg"
+        >
+          <RefreshCcw size={16} className="mr-1" /> Gemini 換個故事
+        </button>
+      </div>
+
+      <div className="bg-white p-8 rounded-2xl shadow-lg border-t-4 border-purple-500">
+        <div className="mb-6 border-b pb-4 flex justify-between items-center">
+          <p className="text-gray-500 text-sm">
+            主題組合：<span className="font-bold text-purple-600">{selectedBrainstormOption?.emotion}</span> &times; <span className="font-bold text-purple-600">{inputs.imagery}</span>
+          </p>
+        </div>
+
+        <div className="space-y-6">
+          {/* 安全檢查：確保 brainstormEvents 是數組 */}
+          {Array.isArray(brainstormEvents) && brainstormEvents.map((event, index) => (
+            <div key={index} className="bg-gray-50 p-6 rounded-xl border border-gray-100">
+              <div className="flex items-center mb-3">
+                <div className="bg-purple-100 text-purple-700 w-20 h-6 rounded-full flex items-center justify-center font-bold text-xs mr-3 flex-shrink-0 border border-purple-200">
+                  情節 0{index + 1}
+                </div>
+                <h4 className="font-bold text-gray-800">{event.title}</h4>
+              </div>
+              <p className="text-gray-600 leading-relaxed text-justify text-sm">
+                {highlightImagery(event.content, inputs.imagery)}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-8 flex justify-end items-center">
+          <div className="text-sm text-gray-500 mr-4">
+            滿意這個 AI 構思的故事走向嗎？
+          </div>
+          <button
+            onClick={() => generateContent('essay')}
+            className="bg-green-600 hover:bg-green-700 text-white px-8 py-3 rounded-lg font-semibold shadow-md transition flex items-center animate-pulse-slow"
+          >
+            <FileText size={20} className="mr-2" />
+            生成 1400 字完整佳作
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+
+  // --- 通用渲染函數 ---
+
+  const renderInputForm = () => (
+    <div className="max-w-3xl mx-auto bg-white p-8 rounded-2xl shadow-lg animate-slide-up">
+      <div className="flex items-center justify-between mb-6 border-b pb-4">
+        <h3 className="text-2xl font-bold text-gray-800 flex items-center">
+          {currentMode === 'mode1' ? '步驟一：輸入素材' : '步驟一：輸入靈感'}
+        </h3>
+        <div className="bg-blue-50 text-blue-700 px-3 py-1 rounded-full text-sm font-medium">
+          {currentMode === 'mode1' ? '模式：素材整合' : '模式：靈感生成'}
+        </div>
+      </div>
+
+      <div className="space-y-6">
+        <div className="grid md:grid-cols-2 gap-6">
+          <div>
+            <label className="block text-gray-700 font-semibold mb-2">核心意象物</label>
+            <input
+              type="text"
+              name="imagery"
+              value={inputs.imagery}
+              onChange={handleInputChange}
+              placeholder="例如：一杯水、一把雨傘、一雙舊鞋"
+              className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition"
+            />
+            <p className="text-xs text-gray-500 mt-1">選取一個具體、可感知的物件。</p>
+          </div>
+          <div>
+            <label className="block text-gray-700 font-semibold mb-2">寄托情感</label>
+            <input
+              type="text"
+              name="emotion"
+              value={inputs.emotion}
+              onChange={handleInputChange}
+              placeholder="例如：母愛及懷念、父愛與愧疚"
+              className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition"
+            />
+             <p className="text-xs text-gray-500 mt-1">你希望透過該物件表達什麼感情？</p>
+          </div>
+        </div>
+
+        {currentMode === 'mode1' && (
+          <div className="space-y-4 bg-gray-50 p-6 rounded-xl border border-gray-200">
+            <h4 className="font-bold text-gray-700 mb-2 flex items-center">
+              <span className="w-6 h-6 bg-gray-700 text-white rounded-full flex items-center justify-center text-xs mr-2">!</span>
+              事件概括（只需一句話）
+            </h4>
+            
+            <div>
+              <label className="block text-sm font-semibold text-gray-600 mb-1">事件一（開端/過去）：</label>
+              <textarea
+                name="event1"
+                value={inputs.event1}
+                onChange={handleInputChange}
+                placeholder="例如：小時候我每次玩完回家，媽媽都會提早給我晾好一杯水"
+                className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none h-20 text-sm"
+              />
+            </div>
+            
+            <div>
+              <label className="block text-sm font-semibold text-gray-600 mb-1">事件二（發展/變化）：</label>
+              <textarea
+                name="event2"
+                value={inputs.event2}
+                onChange={handleInputChange}
+                placeholder="例如：長大後我在外求學，媽媽很偶爾會來看我，每次走前，都會幫我晾好一杯水，等我回來時已經涼了"
+                className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none h-20 text-sm"
+              />
+            </div>
+            
+            <div>
+              <label className="block text-sm font-semibold text-gray-600 mb-1">事件三（高潮/結局）：</label>
+              <textarea
+                name="event3"
+                value={inputs.event3}
+                onChange={handleInputChange}
+                placeholder="例如：媽媽死的那天，我也倒了一杯水在她的案前"
+                className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none h-20 text-sm"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="flex justify-end pt-4">
+          <button
+            onClick={() => generateContent('outline')}
+            disabled={!inputs.imagery || !inputs.emotion || (currentMode === 'mode1' && (!inputs.event1 || !inputs.event2 || !inputs.event3))}
+            className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3 rounded-lg font-semibold shadow-md transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center"
+          >
+            <Sparkles size={20} className="mr-2" />
+            {currentMode === 'mode1' ? 'Gemini 生成故事大綱' : 'Gemini 一鍵生成大綱'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderOutline = () => (
+    <div className="max-w-4xl mx-auto space-y-6 animate-slide-up" key={regenKey}>
+      <div className="bg-white p-8 rounded-2xl shadow-lg border-l-4 border-indigo-500">
+        <div className="flex justify-between items-start mb-6 border-b border-gray-100 pb-4">
+          <div>
+            <div className="flex items-center space-x-3 mb-1">
+              <h3 className="text-2xl font-bold text-gray-800">意象串聯大綱</h3>
+              <span className="bg-indigo-100 text-indigo-700 px-3 py-1 rounded-full text-xs font-bold flex items-center">
+                <Layers size={14} className="mr-1" />
+                視角：{generatedContent.theme}
+              </span>
+            </div>
+            <p className="text-gray-500 text-sm">紅色高亮代表意象出現位置 | 每次重新生成 Gemini 將切換不同視角</p>
+          </div>
+          <div className="flex space-x-2">
+            <button 
+              onClick={() => generateContent('outline')}
+              className="flex items-center text-sm bg-gray-100 hover:bg-indigo-50 hover:text-indigo-600 text-gray-600 px-4 py-2 rounded-lg transition border border-gray-200"
+            >
+              <RefreshCcw size={16} className="mr-2" />
+              不滿意？換個角度
+            </button>
+          </div>
+        </div>
+
+        <div className="prose prose-lg max-w-none bg-indigo-50 p-6 rounded-xl text-gray-700 leading-relaxed font-serif whitespace-pre-wrap border border-indigo-100">
+          {highlightImagery(generatedContent.outline, inputs.imagery)}
+        </div>
+
+        <div className="mt-6 flex flex-col md:flex-row gap-4 justify-between items-center bg-white border border-yellow-200 p-4 rounded-lg shadow-sm">
+          <div className="flex items-start text-sm text-gray-700">
+            <Lightbulb size={20} className="text-yellow-500 mr-2 flex-shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold text-yellow-700 block mb-1">教學提示：</span>
+              <span>觀察上方標籤「{generatedContent.theme}」。即使素材相同，透過改變意象的切入點，文章的感染力也會截然不同。</span>
+            </div>
+          </div>
+          <button
+            onClick={() => generateContent('essay')}
+            className="bg-green-600 hover:bg-green-700 text-white px-8 py-3 rounded-lg font-semibold shadow-md transition flex items-center animate-pulse-slow whitespace-nowrap"
+          >
+            <FileText size={20} className="mr-2" />
+            生成完整範文 (1400字)
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderEssay = () => (
+    <div className="max-w-6xl mx-auto space-y-6 animate-slide-up" key={regenKey}>
+      {/* 工具列 */}
+      <div className="flex flex-col md:flex-row justify-between items-center bg-white p-4 rounded-xl shadow-sm border border-gray-100 sticky top-0 z-10">
+          <div className="flex items-center mb-4 md:mb-0">
+             {/* 僅在頭腦風暴模式顯示返回按鈕 */}
+             {currentMode === 'brainstorm' && (
+                <button 
+                onClick={() => setStep(3)}
+                className="mr-4 text-gray-500 hover:text-gray-800 transition"
+                >
+                  <ArrowLeft size={24} />
+                </button>
+             )}
+            
+            <GraduationCap size={28} className="text-blue-600 mr-3" />
+            <div>
+              <div className="flex items-center space-x-2">
+                <h3 className="text-xl font-bold text-gray-800">DSE 等級 5** 範文預覽</h3>
+                <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-xs font-bold">
+                  視角：{generatedContent.theme}
+                </span>
+              </div>
+              <p className="text-xs text-gray-500">系統已為你標記意象運用</p>
+            </div>
+          </div>
+        <div className="flex space-x-3">
+            <button
+            onClick={() => generateContent('essay')}
+            className="text-gray-600 hover:text-blue-600 flex items-center text-sm font-medium px-4 py-2 rounded-lg bg-gray-50 hover:bg-blue-50 transition border border-gray-200"
+          >
+            <RefreshCcw size={16} className="mr-2" /> 不滿意？Gemini 重寫
+          </button>
+          <button
+            onClick={() => window.print()}
+            className="text-gray-600 hover:text-blue-600 flex items-center text-sm font-medium px-4 py-2 rounded-lg bg-gray-50 hover:bg-blue-50 transition border border-gray-200"
+          >
+            <Save size={16} className="mr-2" /> 匯出/列印
+          </button>
+        </div>
+      </div>
+
+      <div className="grid md:grid-cols-3 gap-6">
+        {/* 左側範文 */}
+        <div className="md:col-span-2 bg-white p-8 border border-gray-200 shadow-md rounded-xl min-h-[600px]">
+            <div className="prose prose-lg max-w-none font-serif text-gray-800 leading-8 whitespace-pre-wrap">
+            {highlightImagery(generatedContent.essay, inputs.imagery)}
+          </div>
+        </div>
+
+        {/* 右側分析欄 (黃老師點評) */}
+        <div className="md:col-span-1 space-y-4">
+          <div className="bg-yellow-50 border-l-4 border-yellow-400 p-4 rounded-r-xl shadow-sm sticky top-24">
+            <div className="flex items-center mb-3">
+              <MessageCircle className="text-yellow-600 mr-2" size={20}/>
+              <div>
+                <h4 className="font-bold text-yellow-800 leading-tight">黃老師點評</h4>
+                <p className="text-xs text-yellow-600">DSE 評分重點解析</p>
+              </div>
+            </div>
+            
+            <div className="space-y-4">
+               {/* 安全檢查：確保 generatedContent.analysis 是對象且不為空 */}
+               {generatedContent.analysis && Object.keys(generatedContent.analysis).map((key) => (
+                  <div key={key} className="bg-white p-3 rounded-lg border border-yellow-100 shadow-sm">
+                    <div className="flex items-center text-xs font-bold text-gray-400 mb-1 uppercase tracking-wider">
+                      {key === '1' ? '開端' : key === '2' ? '發展' : '結局'}
+                    </div>
+                    <h5 className="font-bold text-gray-800 text-sm mb-1">{generatedContent.analysis[key]?.title}</h5>
+                    <p className="text-xs text-gray-600 leading-relaxed">
+                      {generatedContent.analysis[key]?.desc}
+                    </p>
+                  </div>
+               ))}
+            </div>
+
+            <div className="mt-4 pt-4 border-t border-yellow-200">
+              <div className="flex items-start text-xs text-yellow-800">
+                <AlertCircle size={14} className="mr-1.5 mt-0.5 flex-shrink-0"/>
+                <p>系統提示：DSE 評卷極為看重「情景交融」。紅色高亮處即為評分重點，展示了你如何透過描寫物件細節來暗示情感變化。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-8 flex justify-center space-x-4">
+        <button
+          onClick={resetApp}
+          className="bg-gray-800 hover:bg-gray-900 text-white px-8 py-3 rounded-lg font-semibold shadow-lg transition flex items-center"
+        >
+          <RefreshCcw size={20} className="mr-2" />
+          開始新的寫作
+        </button>
+      </div>
+    </div>
+  );
+
+  // --- Main Layout ---
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-blue-50 font-sans text-gray-900 pb-20">
+      {/* 頂部導航 */}
+      <header className="bg-white shadow-sm sticky top-0 z-20">
+        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
+          <div className="flex items-center space-x-3 cursor-pointer" onClick={resetApp}>
+            <div className="bg-blue-600 text-white p-2 rounded-lg">
+              <BookOpen size={20} />
+            </div>
+            <h1 className="text-xl font-bold tracking-tight text-gray-800">黃老師的秘密武器 <span className="text-blue-600 text-sm font-normal bg-blue-50 px-2 py-0.5 rounded ml-2">DSE 寫作助手</span></h1>
+          </div>
+          
+          {/* 導航進度條 */}
+          {currentMode !== 'home' && (
+            <div className="flex items-center space-x-2 text-sm text-gray-500 hidden md:flex">
+              <span className={`px-2 py-1 rounded ${step === 1 ? 'bg-blue-100 text-blue-700 font-bold' : ''}`}>1. 輸入</span>
+              <ChevronRight size={14} />
+              {currentMode === 'brainstorm' ? (
+                <>
+                  <span className={`px-2 py-1 rounded ${step === 2 ? 'bg-blue-100 text-blue-700 font-bold' : ''}`}>2. 選擇</span>
+                  <ChevronRight size={14} />
+                  <span className={`px-2 py-1 rounded ${step === 3 ? 'bg-blue-100 text-blue-700 font-bold' : ''}`}>3. 事件</span>
+                  <ChevronRight size={14} />
+                  <span className={`px-2 py-1 rounded ${step === 4 ? 'bg-blue-100 text-blue-700 font-bold' : ''}`}>4. 範文</span>
+                </>
+              ) : (
+                <>
+                  <span className={`px-2 py-1 rounded ${step === 2 ? 'bg-blue-100 text-blue-700 font-bold' : ''}`}>2. 大綱</span>
+                  <ChevronRight size={14} />
+                  <span className={`px-2 py-1 rounded ${step === 3 ? 'bg-blue-100 text-blue-700 font-bold' : ''}`}>3. 範文</span>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Loading Overlay */}
+      {isLoading && (
+        <div className="fixed inset-0 z-50 bg-white/80 flex flex-col items-center justify-center backdrop-blur-sm">
+          <div className="w-16 h-16 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin mb-6"></div>
+          <p className="text-blue-600 font-bold text-lg mt-4">{loadingText || '正在處理中...'}</p>
+          <div className="mt-2 text-sm text-gray-500">
+             Gemini AI 正在為您構思奪星佳作...
+          </div>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className="max-w-6xl mx-auto px-4 py-8">
+        {currentMode === 'home' && renderHome()}
+        
+        {currentMode !== 'home' && (
+          <div className="mb-6">
+            {currentMode === 'brainstorm' ? (
+              <>
+                {step === 1 && renderBrainstormInput()}
+                {step === 2 && renderBrainstormOptions()}
+                {step === 3 && renderBrainstormEventsPreview()}
+                {step === 4 && renderEssay()}
+              </>
+            ) : (
+              <>
+                {step === 1 && renderInputForm()}
+                {step === 2 && renderOutline()}
+                {step === 3 && renderEssay()}
+              </>
+            )}
+          </div>
+        )}
+      </main>
+      
+      {/* 頁尾 */}
+      <footer className="text-center text-gray-400 text-sm py-8 border-t mt-auto">
+        <p>© 2024 黃老師的秘密武器 - 專為香港中學文憑試 (HKDSE) 考生設計</p>
+        <p className="mt-1 text-xs flex items-center justify-center">
+          <Sparkles size={10} className="mr-1" /> AI 生成內容僅供參考，請結合自身經歷進行修改。
+        </p>
+      </footer>
+    </div>
+  );
+};
+
+export default DSEImageryApp;
